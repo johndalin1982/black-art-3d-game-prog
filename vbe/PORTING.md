@@ -688,35 +688,38 @@ just the elements' own `#define`d sizes and positions — needs the same
 resolution-ratio scaling, and sibling elements in the same function are a
 good cross-check when auditing for this.
 
-### Asset pipeline (`blazerx/*.py`)
+### Asset pipeline (`blazerx/art/`)
 
-Three offline scripts, run once, not part of the build:
+`blazerx`'s art is drawn at its native 1024×768 size rather than enlarged.
+The scripts are offline tools, not part of the build (Python with Pillow,
+numpy and opencv-python). To rebuild every `.PCX` into a folder:
 
-- `regen_assets.py` — converts every `blazerx/*.PCX` from 256-color indexed
-  to 24-bit true color (lossless — `img.convert('RGB')`), and Lanczos-resizes
-  the four full-screen backgrounds (`BLAZECON`/`BLAZEINS`/`BLAZEINT`/`WAITE`)
-  640×480→1024×768. Sprite sheets keep their pixel dimensions in this pass
-  (resized separately, below, by whichever axis actually applies to them).
-  Sprite sheets that are ever drawn transparently get their palette index 0
-  remapped to magic magenta `(255,0,255)` first — the engine's transparent
-  key, since pure black is a real, heavily-used color in ship/asteroid art
-  and can't stay the sentinel once assets are true RGB.
-- `rescale_ui_chrome.py` — rescales the **screen-space UI** sprite sheets
-  (`BLAZEBT1`/`BT3`/`DIS` buttons, `BLAZEHU1`/`HU2` HUD text/numbers/gauge,
-  `BLAZEFNT` tech font) by the resolution ratio, 1.6×.
-- `rescale_game_world.py` — rescales the **game-world** sprite sheets
-  (`BLAZESHL`/`SHR` ships, `BLAZEALN` alien, `BLAZEEXP` explosions,
-  `BLAZEFUL` fuel cells, `BLAZELAS`/`MAS`/`SAS` asteroids, `BLAZEWRM`
-  wormhole) by `CAM_ZOOM`'s ratio, a clean 2×.
+```
+python blazerx/art/sprites.py OUTDIR
+python blazerx/art/ui.py OUTDIR
+```
 
-Both sprite-sheet scripts resize **per-cell with nearest-neighbor**, not
-Lanczos, reusing the grid-layout math from `scale_assets.py` above (1-pixel
-borders, cell positions from the `pcxGetSprite` calls) — nearest-neighbor
-because several of these sheets use exact-color-key transparency, and any
-smooth resampling filter blends the magenta key into a visible fringe at
-sprite edges. Full-screen backgrounds have no transparency key, so Lanczos
-is safe and strictly better there (smoother scaling of painted scenes vs.
-blocky nearest-neighbor).
+- `sprites.py` — the game-world sheets (ships, asteroids, wormhole, alien,
+  fuel cells), built from the PixelLab takes in `art/gen/`. Ships and rocks
+  are drawn once and rotated, so frames stay consistent. Rotation happens in
+  square-pixel space (×1.2 vertically), matching the original frames. The
+  shield ring and engine flame are added afterwards in the exact
+  `PlayersTintKeys`/`RemotesTintKeys` colors.
+- `ui.py` — everything else, drawn from vectors: the stroke lettering used
+  for all text, HUD, buttons, set-up display, explosion, starburst and the
+  four full-screen images. Screen shapes use the original 320×200
+  coordinates, so they line up with the positions in `chap09/blazer.c`.
+- `generate.py` — makes new takes with PixelLab's `/resize` (needs a
+  `PIXELLAB_TOKEN`; existing takes are skipped). `art/src/` holds the enlarged
+  original sheets it reads, `gen/log.jsonl` the prompts and seeds.
+
+Sheets drawn transparently use magenta `(255,0,255)` as the key and must have
+hard edges; a smoothed edge would leave a magenta fringe. The font and HUD
+sheets are drawn on black, so their edges can be antialiased.
+
+The red lamps on `BLAZECON`/`BLAZEINS` are animated by `panelFx`, which
+redraws ten rectangles on top of the art. If a lamp moves in `ui.py`, update
+`PanelLampsControl` and the `PANEL_LAMP_*` defines to match.
 
 ---
 

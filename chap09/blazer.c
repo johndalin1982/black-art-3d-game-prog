@@ -64,8 +64,8 @@
 #define NUM_CINDERS         20      // maximum number of cinders per explosion
 
 #ifdef BLAZERX
-// a cinder's color steps through this 16-entry fire gradient (pale red to
-// dark orange) over its lifetime - .color holds an index into it, 0..15
+// a cinder's color steps through a 16-entry fire gradient (white hot to dark
+// red) over its lifetime - .color holds an index into it, 0..15
 #define CINDER_START_COLOR  0       // starting cinder color index
 #define CINDER_END_COLOR    15      // ending cinder color index
 #else
@@ -77,6 +77,15 @@
 
 #define NOVA_ACTIVE         1       // states of the novas
 #define NOVA_INACTIVE       0
+
+#ifdef BLAZERX
+#define MAX_GLOW_PIXELS     131072  // most pixels the glow effects can touch per frame
+
+#define NOVA_FLASH_FRAMES   6       // length of the flash when a ship blows up
+#define NOVA_RING_FRAMES    16      // length of the shockwave that follows it
+#define NOVA_FADE_FRAMES    16      // the cinders fade out over their last frames
+#define NOVA_RING_POINTS    96      // number of glows that make up the shockwave
+#endif
 
 // heads up display defines
 #ifdef BLAZERX
@@ -304,8 +313,8 @@
 #ifdef BLAZERX
 #define SPRITE_TRANSPARENT_COLOR   RGB32(255, 0, 255)   // magic magenta: the sprite-sheet key color
 
-// Shield/engine tint-key colors baked into blazeshl.pcx/blazeshr.pcx (by
-// regen_assets.py) at the pixel positions that used to be the reserved
+// Shield/engine tint-key colors baked into blazeshl.pcx/blazeshr.pcx
+// at the pixel positions that used to be the reserved
 // shield/engine palette registers. Index 0 = shield region, index 1 = engine
 // region - matches spriteDrawTinted's tintColors ordering.
 static const unsigned long PlayersTintKeys[2] = { RGB32(0,0,255), RGB32(43,199,139) };
@@ -440,24 +449,23 @@ static const unsigned long RemotesTintKeys[2] = { RGB32(255,0,0), RGB32(43,199,1
 #endif
 
 #ifdef BLAZERX
-// the setup screen's scrolling light strip: a vertical band on blazecon.pcx,
-// a horizontal band on blazeins.pcx (screen argument to panelFx selects
-// which). Positions are the original art's light-strip bounding box * the
-// same 1024/640, 768/480 factor used throughout the resolution port.
+// the setup screens' scrolling red lights: ten separate lamps, stacked down
+// the console on blazecon.pcx and in a row on blazeins.pcx (the screen
+// argument to panelFx selects which). Sizes and positions match the lamp
+// slots drawn in the art, see PanelLampsControl and panelFx.
 #define PANEL_FX_CONTROL            0
 #define PANEL_FX_BRIEFING           1
 
-#define NUM_PANEL_LIGHTS            10  // number of scrolling light segments
+#define NUM_PANEL_LIGHTS            10  // number of lamps
 
-#define PANEL_LIGHTS_CONTROL_X1     272
-#define PANEL_LIGHTS_CONTROL_X2     315
-#define PANEL_LIGHTS_CONTROL_Y1     238
-#define PANEL_LIGHTS_CONTROL_Y2     643
+#define PANEL_LAMP_CONTROL_WIDTH    41  // size of a lamp on the console
+#define PANEL_LAMP_CONTROL_HEIGHT   4
 
-#define PANEL_LIGHTS_BRIEFING_X1    291
-#define PANEL_LIGHTS_BRIEFING_X2    437
-#define PANEL_LIGHTS_BRIEFING_Y1    46
-#define PANEL_LIGHTS_BRIEFING_Y2    64
+#define PANEL_LAMP_BRIEFING_X       291 // position of the first briefing lamp
+#define PANEL_LAMP_BRIEFING_Y       46
+#define PANEL_LAMP_BRIEFING_STEP    16  // distance between briefing lamps
+#define PANEL_LAMP_BRIEFING_WIDTH   4   // size of a briefing lamp
+#define PANEL_LAMP_BRIEFING_HEIGHT  18
 #else
 // introduction panel colors
 #define END_PANEL_REG               41  // the color register range for the
@@ -586,8 +594,19 @@ typedef struct NovaType {
     int state;                      // state of super nova explosion
     int x, y;                       // position of super nova explosion
     int lifetime;                   // the lifetime of the super nova
+#ifdef BLAZERX
+    int age;                        // number of frames since it started
+#endif
     Particle cinders[NUM_CINDERS];  // particles of the explosion
 } Nova, *NovaPtr;
+
+#ifdef BLAZERX
+// this is the structure used to undo the light added to a pixel
+typedef struct GlowPixelType {
+    unsigned long FAR* address;     // position of the pixel in the double buffer
+    unsigned long color;            // its color before the light was added
+} GlowPixel, *GlowPixelPtr;
+#endif
 
 // this is the structure for all simple creatures
 typedef struct MonsterType {
@@ -687,6 +706,8 @@ void drawBlips(void);
 void underBlips(void);
 void eraseBlips(void);
 #ifdef BLAZERX
+void drawGlow(int sx, int sy, int radius, int red, int green, int blue);
+void eraseGlows(void);
 void cameraPixelUnder(int sx, int sy, unsigned long* back);
 void cameraPixelDraw(int sx, int sy, int color);
 void cameraPixelErase(int sx, int sy, const unsigned long* back);
@@ -730,6 +751,11 @@ Monster Alien;              // the alien saucer that comes out of the wormhole
 Sprite Explosions[NUM_EXPLOSIONS];  // the explosions in the game
 
 Nova Novas[NUM_NOVAS];              // the super nova explosions!
+
+#ifdef BLAZERX
+GlowPixel GlowPixels[MAX_GLOW_PIXELS];  // the pixels changed by drawGlow this frame
+int NumGlowPixels = 0;                  // and how many there are
+#endif
 
 int ActiveExplosions = 0;           // number of active explosions
 
@@ -1290,9 +1316,105 @@ void initNovas(void) {
             Novas[indexN].cinders[indexC].threshold = 0;
         }
     }
+#ifdef BLAZERX
+
+    // a new game starts with a blank double buffer, so there is nothing to undo
+    NumGlowPixels = 0;
+#endif
 }
 
 #ifdef BLAZERX
+void drawGlow(int sx, int sy, int radius, int red, int green, int blue) {
+    // this function adds a soft round light to the double buffer, brightest at
+    // (sx,sy) and fading to nothing at radius. Every pixel it changes is
+    // recorded so eraseGlows can put it back
+    int x, y, x1, x2, y1, y2, dx, dy, r2, level, rr, gg, bb;
+    unsigned long FAR* pixel;
+    unsigned long old;
+
+    // clip to the screen
+    x1 = sx - radius;
+    x2 = sx + radius;
+    y1 = sy - radius;
+    y2 = sy + radius;
+
+    if (x1 < 0) {
+        x1 = 0;
+    }
+
+    if (x2 > DisplayWidth - 1) {
+        x2 = DisplayWidth - 1;
+    }
+
+    if (y1 < 0) {
+        y1 = 0;
+    }
+
+    if (y2 > DisplayHeight - 1) {
+        y2 = DisplayHeight - 1;
+    }
+
+    r2 = radius * radius;
+
+    for (y = y1; y <= y2; y++) {
+        pixel = (unsigned long FAR*)(DoubleBuffer + (unsigned long)y * DisplayPitch) + x1;
+        dy = (y - sy) * (y - sy);
+
+        for (x = x1; x <= x2; x++, pixel++) {
+            dx = (x - sx) * (x - sx);
+
+            // outside the circle?
+            if (dx + dy >= r2) {
+                continue;
+            }
+
+            // out of room to remember this pixel?
+            if (NumGlowPixels >= MAX_GLOW_PIXELS) {
+                return;
+            }
+
+            // fade from 256 at the center to 0 at the edge
+            level = 256 - ((dx + dy) << 8) / r2;
+            level = (level * level) >> 8;
+
+            old = *pixel;
+
+            GlowPixels[NumGlowPixels].address = pixel;
+            GlowPixels[NumGlowPixels].color = old;
+            NumGlowPixels++;
+
+            // add the light to what is already there
+            rr = (int)((old >> 16) & 255) + ((red * level) >> 8);
+            gg = (int)((old >> 8) & 255) + ((green * level) >> 8);
+            bb = (int)(old & 255) + ((blue * level) >> 8);
+
+            if (rr > 255) {
+                rr = 255;
+            }
+
+            if (gg > 255) {
+                gg = 255;
+            }
+
+            if (bb > 255) {
+                bb = 255;
+            }
+
+            *pixel = RGB32(rr, gg, bb);
+        }
+    }
+}
+
+void eraseGlows(void) {
+    // this function undoes every glow drawn in the last frame, newest first
+    // since they overlap. It has to run before anything else is erased: the
+    // pixels it restores can belong to the sprites underneath
+    while (NumGlowPixels > 0) {
+        NumGlowPixels--;
+        *GlowPixels[NumGlowPixels].address = GlowPixels[NumGlowPixels].color;
+    }
+}
+
 void cameraPixelUnder(int sx, int sy, unsigned long* back) {
     // a world pixel covers CAM_ZOOM x CAM_ZOOM screen pixels: save the screen
     // block under a pixel-sized particle so it can be erased later
@@ -1469,15 +1591,117 @@ void underNovas(void) {
 #ifdef BLAZERX
 
 // the cinder fire gradient CINDER_START_COLOR..CINDER_END_COLOR steps through,
-// pale red fading to dark orange
+// white hot cooling through yellow and orange to dark red
 static const unsigned long CinderColors[16] = {
-    RGB32(255,218,218), RGB32(255,186,186), RGB32(255,159,159), RGB32(255,127,127),
-    RGB32(255, 95, 95), RGB32(255, 64, 64), RGB32(255, 32, 32), RGB32(255,  0,  0),
-    RGB32(252,168, 92), RGB32(252,152, 64), RGB32(252,136, 32), RGB32(252,120,  0),
-    RGB32(228,108,  0), RGB32(204, 96,  0), RGB32(180, 84,  0), RGB32(156, 76,  0),
+    RGB32(255,250,220), RGB32(255,242,180), RGB32(255,232,140), RGB32(255,218,100),
+    RGB32(255,202, 70), RGB32(255,184, 48), RGB32(255,164, 32), RGB32(255,144, 22),
+    RGB32(252,124, 14), RGB32(246,104,  8), RGB32(236, 86,  4), RGB32(222, 70,  2),
+    RGB32(204, 56,  0), RGB32(184, 44,  0), RGB32(162, 34,  0), RGB32(140, 26,  0),
 };
 #endif
 
+#ifdef BLAZERX
+void drawNovas(void) {
+    // this function draws the novas: a flash and a shockwave where the ship
+    // was, then burning cinders with a tail behind them
+    int indexN, indexC, index,
+        pxWindow, pyWindow,     // starting position of the players window
+        nx, ny,                 // center of the nova on the screen
+        cx, cy,                 // position of a cinder on the screen
+        dx, dy,                 // how far a cinder moves in a frame, in pixels
+        red, green, blue,
+        radius, fade, age, tail;
+    double angle;
+    ParticlePtr bits;
+
+    pxWindow = PlayersX - VIEW_WIDTH / 2 + SHIP_WIDTH / 2;
+    pyWindow = PlayersY - VIEW_HEIGHT / 2 + SHIP_HEIGHT / 2;
+
+    // process each nova
+    for (indexN = 0; indexN < NUM_NOVAS; indexN++) {
+        // is this nova active?
+        if (Novas[indexN].state != NOVA_ACTIVE) {
+            continue;
+        }
+
+        bits = Novas[indexN].cinders;
+        age = Novas[indexN].age;
+        nx = (Novas[indexN].x - pxWindow) * CAM_ZOOM;
+        ny = (Novas[indexN].y - pyWindow) * CAM_ZOOM;
+
+        // the flash shrinks and cools from white to orange
+        if (age < NOVA_FLASH_FRAMES) {
+            fade = 255 - age * 255 / NOVA_FLASH_FRAMES;
+            drawGlow(nx, ny, 24 + fade / 5, fade, fade * 3 / 4, fade / 2);
+        }
+
+        // the shockwave is a ring of small glows
+        if (age < NOVA_RING_FRAMES) {
+            fade = 255 - age * 255 / NOVA_RING_FRAMES;
+            radius = 12 + age * 9;
+
+            for (index = 0; index < NOVA_RING_POINTS; index++) {
+                angle = index * 6.2831853 / NOVA_RING_POINTS;
+
+                drawGlow(
+                    nx + (int)(radius * cos(angle)),
+                    ny + (int)(radius * sin(angle)),
+                    6,
+                    fade / 2,
+                    fade / 4,
+                    fade / 10);
+            }
+        }
+
+        // the cinders fade out instead of vanishing at the end
+        fade = 256;
+
+        if (Novas[indexN].lifetime < NOVA_FADE_FRAMES) {
+            fade = Novas[indexN].lifetime * 256 / NOVA_FADE_FRAMES;
+        }
+
+        // process each cinder
+        for (indexC = 0; indexC < NUM_CINDERS; indexC++) {
+            red   = (int)((CinderColors[bits[indexC].color] >> 16) & 255) * fade / 256;
+            green = (int)((CinderColors[bits[indexC].color] >> 8) & 255) * fade / 256;
+            blue  = (int)(CinderColors[bits[indexC].color] & 255) * fade / 256;
+
+            // cinders shrink as they cool
+            radius = 9 - bits[indexC].color / 3;
+
+            cx = (bits[indexC].x - pxWindow) * CAM_ZOOM;
+            cy = (bits[indexC].y - pyWindow) * CAM_ZOOM;
+            dx = bits[indexC].xv * CAM_ZOOM;
+            dy = bits[indexC].yv * CAM_ZOOM;
+
+            // the cinder and the tail it leaves behind
+            drawGlow(cx, cy, radius, red, green, blue);
+            drawGlow(cx, cy, 3, fade / 2, fade / 2, fade / 3);
+
+            for (tail = 1; tail <= 5; tail++) {
+                drawGlow(
+                    cx - dx * tail / 6,
+                    cy - dy * tail / 6,
+                    radius * (7 - tail) / 7,
+                    red * (6 - tail) / 12,
+                    green * (6 - tail) / 14,
+                    blue * (6 - tail) / 16);
+            }
+
+            // a smaller spark flies off at a right angle to each cinder. It
+            // fills out the burst without using any random numbers, which have
+            // to stay in step between the two machines of a linked game
+            drawGlow(
+                nx - (cy - ny) * 5 / 8,
+                ny + (cx - nx) * 5 / 8,
+                4,
+                red * 3 / 4,
+                green * 3 / 4,
+                blue * 3 / 4);
+        }
+    }
+}
+#else
 void drawNovas(void) {
     // this function draws the novas
     int indexN;
@@ -1494,12 +1718,6 @@ void drawNovas(void) {
             for (indexC = 0; indexC < NUM_CINDERS; indexC++) {
                 // is this cinder visible?
                 if (bits[indexC].visible) {
-#ifdef BLAZERX
-                    cameraPixelDraw(
-                        bits[indexC].sx,
-                        bits[indexC].sy,
-                        CinderColors[bits[indexC].color]);
-#else
 #ifdef VBE_SUPPORT
                     cameraPixelDraw(
                         bits[indexC].sx,
@@ -1511,12 +1729,12 @@ void drawNovas(void) {
                         bits[indexC].sy,
                         bits[indexC].color);
 #endif
-#endif
                 }
             }
         }
     }
 }
+#endif
 
 void moveNovas(void) {
     // this function draws the novas
@@ -1549,6 +1767,9 @@ void moveNovas(void) {
             }
 
             // age the nova
+#ifdef BLAZERX
+            Novas[indexN].age++;
+#endif
             if (--Novas[indexN].lifetime <= 0) {
                 Novas[indexN].state = NOVA_INACTIVE;
             }
@@ -1570,6 +1791,13 @@ void startNova(int x, int y) {
 
             // set lifetime in frames
             Novas[indexN].lifetime = 50 + rand() % 20;
+#ifdef BLAZERX
+
+            // the flash and shockwave are drawn around the starting point
+            Novas[indexN].x = x;
+            Novas[indexN].y = y;
+            Novas[indexN].age = 0;
+#endif
 
             // initialize each cinder or restart a single cinder
             for (indexC = 0; indexC < NUM_CINDERS; indexC++) {
@@ -3427,14 +3655,43 @@ void underMissiles(void) {
 void drawMissiles(void) {
     // this function draws all the missiles
     int index;
+#ifdef BLAZERX
+    int tail, length, mx, my, xv, yv;
+#endif
 
     for (index = 0; index < NUM_MISSILES; index++) {
         // is this missile active and visible
         if (Missiles[index].state == MISS_ACTIVE && Missiles[index].visible) {
+#ifdef BLAZERX
+            // a bolt of light: a white hot head in a green glow, with a tail
+            // pointing back the way it came
+            mx = Missiles[index].sx + CAM_ZOOM / 2;
+            my = Missiles[index].sy + CAM_ZOOM / 2;
+            xv = Missiles[index].xv;
+            yv = Missiles[index].yv;
+
+            length = (int)sqrt((double)(xv * xv + yv * yv));
+
+            if (length > 0) {
+                for (tail = 8; tail > 0; tail--) {
+                    drawGlow(
+                        mx - xv * tail * 4 / length,
+                        my - yv * tail * 4 / length,
+                        7 - tail / 2,
+                        0,
+                        140 - tail * 14,
+                        50 - tail * 5);
+                }
+            }
+
+            drawGlow(mx, my, 13, 10, 110, 40);
+            drawGlow(mx, my, 6, 200, 255, 200);
+#else
 #ifdef VBE_SUPPORT
             cameraPixelDraw(Missiles[index].sx, Missiles[index].sy, Missiles[index].color);
 #else
             writePixelDb(Missiles[index].sx, Missiles[index].sy, Missiles[index].color);
+#endif
 #endif
         }
     }
@@ -4165,7 +4422,13 @@ void resetSystem(void) {
 }
 
 #ifdef BLAZERX
-// the scrolling light strip's fire-red gradient (from blazecon.pcx/
+// top left corner of each lamp on the console
+static const int PanelLampsControl[NUM_PANEL_LIGHTS][2] = {
+    { 272, 238 }, { 272, 257 }, { 272, 276 }, { 272, 295 }, { 272, 315 },
+    { 272, 334 }, { 276, 583 }, { 276, 603 }, { 276, 622 }, { 276, 641 }
+};
+
+// the scrolling lights' fire-red gradient (from blazecon.pcx/
 // blazeins.pcx's original register colors 32..41)
 static const unsigned long PanelLightGradient[NUM_PANEL_LIGHTS] = {
     RGB32(255,0,0), RGB32(239,0,0), RGB32(227,0,0), RGB32(215,0,0), RGB32(203,0,0),
@@ -4180,14 +4443,13 @@ void panelFx(void) {
 #ifdef BLAZERX
 void panelFx(int screen) {
     // this function performs all of the special effects for the control panel:
-    // redraws the light strip as NUM_PANEL_LIGHTS segments along its long
-    // axis, each showing PanelLightGradient[(segment + rotation) % N] - every
-    // rotation step this shifts which gradient step each segment shows,
+    // redraws the NUM_PANEL_LIGHTS lamps, each showing
+    // PanelLightGradient[(lamp + rotation) % N] - every rotation step this
+    // shifts which gradient step each lamp shows,
     // producing the same scrolling effect the register rotation used to.
     static int panelCounter = 0; // used to time the rotation
     static int rotation = 0;
-    int i;
-    int x1, x2, y1, y2, vertical;
+    int i, x, y, yy, width, height;
 #else
     static int panelCounter = 0; // used to time the color rotation of the panel
 #endif
@@ -4206,59 +4468,42 @@ void panelFx(int screen) {
 #endif
 
 #ifdef BLAZERX
-    if (screen == PANEL_FX_CONTROL) {
-        x1 = PANEL_LIGHTS_CONTROL_X1; x2 = PANEL_LIGHTS_CONTROL_X2;
-        y1 = PANEL_LIGHTS_CONTROL_Y1; y2 = PANEL_LIGHTS_CONTROL_Y2;
-        vertical = 1;
-    } else {
-        x1 = PANEL_LIGHTS_BRIEFING_X1; x2 = PANEL_LIGHTS_BRIEFING_X2;
-        y1 = PANEL_LIGHTS_BRIEFING_Y1; y2 = PANEL_LIGHTS_BRIEFING_Y2;
-        vertical = 0;
+    for (i = 0; i < NUM_PANEL_LIGHTS; i++) {
+        if (screen == PANEL_FX_CONTROL) {
+            x = PanelLampsControl[i][0];
+            y = PanelLampsControl[i][1];
+            width = PANEL_LAMP_CONTROL_WIDTH;
+            height = PANEL_LAMP_CONTROL_HEIGHT;
+        } else {
+            x = PANEL_LAMP_BRIEFING_X + i * PANEL_LAMP_BRIEFING_STEP;
+            y = PANEL_LAMP_BRIEFING_Y;
+            width = PANEL_LAMP_BRIEFING_WIDTH;
+            height = PANEL_LAMP_BRIEFING_HEIGHT;
+        }
+
+        for (yy = y; yy < y + height; yy++) {
+            lineH2(x, x + width - 1, yy,
+                PanelLightGradient[(i + rotation) % NUM_PANEL_LIGHTS], VideoBuffer);
+        }
     }
+}
 #else
         // do animation to colors
         readColorReg(END_PANEL_REG, &Color1);
-#endif
 
-#ifdef BLAZERX
-    if (vertical) {
-        int stripHeight = (y2 - y1 + 1) / NUM_PANEL_LIGHTS;
-        for (i = 0; i < NUM_PANEL_LIGHTS; i++) {
-            int segY1 = y1 + i * stripHeight;
-            int segY2 = (i == NUM_PANEL_LIGHTS - 1) ? y2 : segY1 + stripHeight - 1;
-            unsigned long color = PanelLightGradient[(i + rotation) % NUM_PANEL_LIGHTS];
-            int yy;
-            for (yy = segY1; yy <= segY2; yy++) {
-                lineH2(x1, x2, yy, color, VideoBuffer);
-            }
-#else
         for (index = END_PANEL_REG; index > START_PANEL_REG; index--) {
             // read the (i-1)th register
             readColorReg(index - 1, &Color2);
 
             // assign it to the ith
             writeColorReg(index, &Color2);
-#endif
         }
-#ifdef BLAZERX
-    } else {
-        int stripWidth = (x2 - x1 + 1) / NUM_PANEL_LIGHTS;
-        for (i = 0; i < NUM_PANEL_LIGHTS; i++) {
-            int segX1 = x1 + i * stripWidth;
-            int segX2 = (i == NUM_PANEL_LIGHTS - 1) ? x2 : segX1 + stripWidth - 1;
-            unsigned long color = PanelLightGradient[(i + rotation) % NUM_PANEL_LIGHTS];
-            int xx;
-            for (xx = segX1; xx <= segX2; xx++) {
-                lineV2(y1, y2, xx, color, VideoBuffer);
-            }
-        }
-#else
 
         // place the value of the first color register into the last to complete the rotation
         writeColorReg(START_PANEL_REG, &Color1);
-#endif
     }
 }
+#endif
 
 void startExplosion(int x, int y, int speed) {
     // this function starts a generic explosion
@@ -6811,6 +7056,9 @@ void main(int argc, char** argv) {
                 RemotesEngine = 0;
 
                 // erase all objects
+#ifdef BLAZERX
+                eraseGlows();
+#endif
                 eraseFuelCells();
                 eraseAlien();
                 eraseWormhole();
