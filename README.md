@@ -15,6 +15,7 @@ A hand-converted port of every demo and engine module from André LaMothe's 1995
 - [Building](#building)
 - [Running under DOSBox-X](#running-under-dosbox-x)
 - [Audio](#audio)
+- [Enhanced Starblazer](#enhanced-starblazer)
 - [Single-player AI](#single-player-ai)
 - [Networking (LAN play)](#networking-lan-play)
 - [SVGA (VESA)](#svga-vesa)
@@ -25,7 +26,7 @@ A hand-converted port of every demo and engine module from André LaMothe's 1995
 
 LaMothe's *Black Art of 3D Game Programming* (1995, Waite Group Press) was the canonical "how to write a 3D engine in DOS" tome of the era. The book's CD shipped with full source for a software rasterizer engine, a series of chapter-by-chapter demos building up to that engine, and three complete game demos:
 
-- **Starblazer** (chapter 9) — two-player top-down space-combat game, originally played head-to-head over a modem/serial link; this port extends it with **IPX LAN play** (see [Networking](#networking-lan-play)) and a **single-player mode with an AI-controlled enemy ship** (see [Single-player AI](#single-player-ai))
+- **Starblazer** (chapter 9) — two-player top-down space-combat game, originally played head-to-head over a modem/serial link; this port extends it with **IPX LAN play** (see [Networking](#networking-lan-play)), a **single-player mode with an AI-controlled enemy ship** (see [Single-player AI](#single-player-ai)), and **redrawn high-resolution graphics** (see [Enhanced Starblazer](#enhanced-starblazer))
 - **Starblazer 3-D** (chapter 17) — asteroids-style first-person 3D space shooter
 - **Kill or Be Killed** (chapter 18) — single-player mech-vs-aliens 3D action game with a HUD, radar scanner, and selectable battle mechs
 
@@ -66,7 +67,8 @@ blackart3d/
 ├── chap02/ – chap18/                    # 16-bit demos for each chapter
 ├── 32bit/                               # 32-bit DOS/4GW project variants
 │   └── chap09/, chap14/–chap18/         #   one subfolder per chapter, mirroring chap*/
-├── blazerx/                             # 32-bit VESA Starblazer + IPX LAN play + AI (the definitive build)
+├── blazerx/                             # 32-bit VESA Starblazer + new graphics + IPX LAN play + AI (the definitive build)
+│   └── art/                             #   scripts and source images that make its graphics
 ├── vbe/                               # 32-bit SVGA (VESA) ports of the book's graphics demos
 │   └── chap03/, …                      #   one subfolder per chapter, mirroring chap*/
 ├── audio/                               # DIGPAK / MIDPAK driver TSRs and patch files
@@ -137,7 +139,7 @@ Most chapters have parallel 32-bit Watcom projects in `32bit/chapXX/`, keeping t
 | `32bit/chap16/` | `voxel`, `voxtile`, `voxopt` | `../../chap16/{voxel,voxtile,voxopt}.c` | |
 | `32bit/chap17/` | `blaze3d` | `../../chap17/blaze3d.c` | Includes `_32.asm` rasterizer files |
 | `32bit/chap18/` | `krk` | `../../chap18/krk.c` | Kill or Be Killed — same `_32.asm` rasterizer set as `32bit/chap17/` |
-| `blazerx/` | `blazerx` | `chap09/blazer.c` (`-dBLAZERX -dVBE_SUPPORT`) | The definitive Starblazer: 1024×768×32bpp true color, **IPX LAN play**, and single-player AI. See [Networking](#networking-lan-play). |
+| `blazerx/` | `blazerx` | `chap09/blazer.c` (`-dBLAZERX -dVBE_SUPPORT`) | The definitive Starblazer: 1024×768 true color with redrawn graphics, **IPX LAN play**, and single-player AI. See [Enhanced Starblazer](#enhanced-starblazer). |
 | `vbe/chap03/` | `svga`, `svga_m16`, `svga_l32`, `light` | `chap03/{mode13,light}.c` (`-dVBE_SUPPORT` [+`_M16`/`_L32`]) | |
 | `vbe/chap04/` | `pcxdemo`, `worms`, `alien`, `speed`, `spheres` | `chap04/*.c` (`-dVBE_SUPPORT`) | |
 | `vbe/chap05/` | `keytest`, `ship`, `mousetst`, `joytest` | `chap05/*.c` (`-dVBE_SUPPORT`) | |
@@ -291,6 +293,38 @@ AIL (Audio Interface Library) — why the `.ADV` synth drivers carry a
 "Copyright Miles Design" header, and why MIDPAK only plays the AIL-native
 `.XMI` format, not standard `.MID`.
 
+## Enhanced Starblazer
+
+`blazerx/` is the version of Starblazer to play: all of its artwork and lettering is redrawn for 1024×768 true color, and it adds a [computer opponent](#single-player-ai) and [LAN play](#networking-lan-play).
+
+![A ship exploding in battle, with the heads-up display and scanner on](blazerx/art/screenshots/battle.png)
+
+| Title screen | Main menu |
+|---|---|
+| ![Starblazer title screen](blazerx/art/screenshots/title.png) | ![Starblazer main menu](blazerx/art/screenshots/menu.png) |
+
+To play, start DOSBox-X from the repository root with `dosbox-x -conf dosbox\demos.conf`, then:
+
+```
+cd blazerx
+blazerx s m
+```
+
+`s` and `m` turn on sound and music. Pick **Play Solo** to fight the computer.
+
+| Key | Action |
+|---|---|
+| Left / Right | Turn |
+| Up | Thrust |
+| Space | Fire |
+| Alt | Raise shields |
+| C | Cloak on or off: the computer loses track of you, but you can't raise shields and it drains energy |
+| H | Show or hide the heads-up display (energy, shields, ships left) |
+| S | Show or hide the long-range scanner |
+| Esc | Quit |
+
+**How the graphics are made.** The ships, asteroids, alien, fuel cells and wormhole were enlarged from the original sprites with [PixelLab](https://www.pixellab.ai), which fills in detail instead of just making the pixels bigger. Text, screens, buttons and explosions are drawn from shapes by a script, so they are sharp at full size. Missiles and ship explosions are drawn by the game itself as glowing light. Everything needed to rebuild or change the art is in `blazerx/art/`; see [vbe/PORTING.md](vbe/PORTING.md).
+
 ## Single-player AI
 
 **AI is a `blazerx`-only feature.** The book's **Play Solo** menu item originally dropped you into the arena alone, and the plain `blazer` builds — `chap09/`, `32bit/chap09/`, `vbe/chap09/` — all keep that book-faithful behavior — the enemy ship just sits inert at its spawn as a stationary target for practice, no link setup needed. Only the **`blazerx`** build (`chap09/blazer.c` compiled `-dBLAZERX -dVBE_SUPPORT`; see [Networking](#networking-lan-play)) adds a small **AI opponent** that hunts you down, lines up shots, fires, and raises its shields against incoming fire, so Solo is an actual single-player mode there.
@@ -317,7 +351,7 @@ Because the AI ship is a normal remote ship, it is fully part of the world: it d
 
 **`blazerx/`** is the definitive Starblazer build: 32-bit DOS/4GW, VESA at 1024×768×32bpp true color, **IPX LAN play**, and the single-player AI, all in one `.exe`. It gets **head-to-head play over a LAN** using **IPX** — the protocol real DOS multiplayer games (DOOM, Duke3D, Warcraft, Descent) actually used — in place of the book's null-modem / dial-up serial link.
 
-It's built from the same `chap09/blazer.c` as every other Starblazer variant, compiled `-dBLAZERX -dVBE_SUPPORT`: the `#ifdef BLAZERX` blocks add the higher resolution, the IPX serial-link shim, and the AI. The IPX shim redirects the game's `serialWrite`/`serialReadWait`/`makeConnection`/etc. call sites to the IPX transport, reaching the real-mode IPX entry through the DPMI bridge (INT 31h `0300h` to fetch it, `0301h` to far-call it), with ECBs/buffers in DOS conventional memory — the same mechanism `black3.c`'s `setGraphicsModeVesa` already uses to talk to the VBE BIOS. Two `blazerx` instances pair with each other over IPX.
+It's built from the same `chap09/blazer.c` as every other Starblazer variant, compiled `-dBLAZERX -dVBE_SUPPORT`: the `#ifdef BLAZERX` blocks add the higher resolution, the glow effects, the IPX serial-link shim, and the AI. The IPX shim redirects the game's `serialWrite`/`serialReadWait`/`makeConnection`/etc. call sites to the IPX transport, reaching the real-mode IPX entry through the DPMI bridge (INT 31h `0300h` to fetch it, `0301h` to far-call it), with ECBs/buffers in DOS conventional memory — the same mechanism `black3.c`'s `setGraphicsModeVesa` already uses to talk to the VBE BIOS. Two `blazerx` instances pair with each other over IPX.
 
 The plain `blazer` builds (`chap09/`, `32bit/chap09/`) are unaffected — they stay the book-faithful mode-13h demo with real modem/serial networking, no IPX, no VESA.
 
@@ -422,7 +456,8 @@ This sets `machine=svga_s3`, `vmemsize=8`, mounts the repo root as `C:`, and pri
 
 - **Original code**: André LaMothe / Waite Group Press, 1995 (Black Art of 3D Game Programming book/CD)
 - **Conversion to modern coding style + bug fixes**: this repository's contributor
-- **AI assistance (Claude Opus)**: the later/larger chapters and the original extensions were done with help from Anthropic's Claude Opus — Starblazer 3-D (chapter 17), the voxel demos (chapter 16), Kill or Be Killed (chapter 18), the 32-bit DOS/4GW conversions, and the IPX LAN-multiplayer layer.
+- **AI assistance (Claude Opus)**: the later/larger chapters and the original extensions were done with help from Anthropic's Claude Opus — Starblazer 3-D (chapter 17), the voxel demos (chapter 16), Kill or Be Killed (chapter 18), the 32-bit DOS/4GW conversions, the IPX LAN-multiplayer layer, and the enhanced Starblazer graphics.
+- **PixelLab**: used to enlarge the enhanced Starblazer's ship, asteroid, alien, fuel cell and wormhole sprites, based on the book's original art
 
 The original 1995 source was bundled with the book and CD. This port restructures it for modern toolchains; the underlying algorithms and architecture remain LaMothe's. If you want to learn how 3D rendering worked before GPUs, read the book; it's still findable used and the techniques are foundational.
 
